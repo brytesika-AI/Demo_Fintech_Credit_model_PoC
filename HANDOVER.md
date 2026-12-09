@@ -3,7 +3,7 @@
 **Owner:** Bright C. Sikazwe (https://bright-sikazwe-cv.pages.dev/)
 **Purpose:** Interview prototype for JUMO's Customer Data Scientist role (reports to the Head of Data Science & Analytics). It shows deterministic alternative-data credit scoring (LightGBM + exact SHAP) paired with a grounded Cloudflare Workers AI explanation layer, built around African lending regulation.
 **Handover date:** 2026-11-25, updated 2026-12-08 for v10 (Africa/Johannesburg)
-**Status (2026-12-08):** **v10 is built, tested (100% pass) and packaged as `UPLOAD-THIS-TO-CLOUDFLARE-v10.zip`; deploy it next (it supersedes v9).** Last verified live: v8.
+**Status (2026-12-09):** **v10 is LIVE** (verified by Bright's screenshots, Workers AI Llama 3.3 70B answering). **v11 is built, tested and packaged as `UPLOAD-THIS-TO-CLOUDFLARE-v11.zip`; deploy next.** Source is on GitHub `main`.
 
 ---
 
@@ -15,10 +15,10 @@
 | Cloudflare account | Account ID `244693f2079c982e757ff6ec7dbd8f96` (Bryte.sika@gmail.com) |
 | Pages project | `jumo-credit-workbench`: Direct Upload project (no Git connection), production branch `main` |
 | Workers AI binding | `AI` → Workers AI, already set on the Pages project (Settings → Bindings) |
-| GitHub repo | `brytesika-AI/Demo_Fintech_Credit_model_PoC`: **still empty** (see §8) |
+| GitHub repo | `brytesika-AI/Demo_Fintech_Credit_model_PoC`: **live on `main`** (v10 pushed 2026-12-09; v11 follows) |
 | Local files (user's PC) | `C:\Users\bryte\Downloads\JUMO\` |
-| Latest deploy package | `Downloads\JUMO\UPLOAD-THIS-TO-CLOUDFLARE-v10.zip` (upload this) |
-| Latest source code | `Downloads\JUMO\source-code-DO-NOT-UPLOAD-v10.zip` and the unzipped `Downloads\JUMO\github-upload-v10\` folder |
+| Latest deploy package | `Downloads\JUMO\UPLOAD-THIS-TO-CLOUDFLARE-v11.zip` (upload this; build with `scripts/package.sh v11`) |
+| Latest source code | `Downloads\JUMO\source-code-DO-NOT-UPLOAD-v11.zip`; canonical source is the GitHub repo |
 | Model card | `Downloads\JUMO\MODEL_CARD.md` (also in repo root) |
 | Preview image | `Downloads\JUMO\workbench_v6_preview.png` |
 
@@ -292,3 +292,41 @@ Deployments so far: `78806823` v1 · `9d0f5e8a` v3 · `47a2d403` v4 · `bc22fd48
 **Tests:** `npm test` covers parity (8 markets / 16 borrowers / 4 segments / fraud parity), explain (all 8 markets' templates grounded, currency mismatch, R/FCFA policing), AI endpoints, and scenario market parsing. Everything passes.
 
 **GitHub (2026-12-08):** pushes from Claude still returned 403 ("Resource not accessible by integration"), and the session reports the GitHub account isn't linked. Fallback: drag the contents of `Downloads\JUMO\github-upload-v10\` onto the repo's "uploading an existing file" page.
+
+
+## 15. v11: app layout, global filters, scikit-learn + PyTorch (2026-12-09)
+
+Requested by Bright after v10 went live: "make it intuitive with filters, not one long page" and "the job spec says scikit-learn and PyTorch".
+
+**Layout.** A sidebar app with six hash-routed workspaces: `#/overview`, `#/engine`, `#/portfolio`, `#/trust`, `#/markets`, `#/lab`.
+- Next/previous buttons and a quick-links grid on Overview.
+- On mobile, the sidebar becomes a horizontal tab strip and the filters collapse behind a "Filters" button.
+- Printing (Download → Executive report) renders all six workspaces.
+
+**Global filters.** Market (8), risk tier (4 segments), period (out-of-time / development / all) and fraud flag (all / flagged / clear).
+- `web/src/lib/portfolio.js` scores a stratified sample once: 140 development + 260 out-of-time loans per market (3,200 rows, exported in `portfolio.rows` with month and period).
+- Each row gets the LightGBM champion, the PyTorch challenger, the PyTorch fraud model and the policy.
+- On every filter change it recomputes Gini, KS, Brier, ECE, approval, AIR, trim rate and fraud-flag rate.
+- Overview KPIs switch to the filtered values when filters are active.
+- A small-sample guard hides ranking and calibration statistics below 150 loans or 10 defaults.
+
+**Models.** `pipeline/ml_stack.py`:
+- **scikit-learn:** TimeSeriesSplit rolling CV (Gini 0.457 ± 0.068), calibration_curve, brier_score_loss, and an IsotonicRegression candidate (reported, not applied).
+- **PyTorch credit challenger:** MLP 15→32→16→1, Gini 0.485 vs LightGBM 0.503, 76% grade agreement.
+- **PyTorch fraud model:** MLP 6→16→8→1, AUC 0.821, replacing the LightGBM fraud model (kept as a 0.823 benchmark).
+- Both networks are exported as JSON and run identically in the browser (`predictMLP` in `scoring.js`).
+
+**Decision engine.**
+- The plain-English AI explanation sits beside the inspector and generates automatically: an instant deterministic draft, then live Workers AI after 0.9 s.
+- A "Three models, one decision" card shows the champion PD, the challenger PD and grade, and the fraud screen.
+
+**Responsible AI.** A champion–challenger table plus the CV, isotonic and agreement tiles.
+- The feature-stability check now excludes exogenous macro CPI.
+- CPI's 0.99 PSI is its own "Macro regime shift monitored" item: the test window is in different inflation years by design.
+- This cleared the v10 false "Fail".
+
+**Tests.** `npm test` adds a portfolio-engine test (filters plus sample Gini within 0.08 of the full out-of-time Gini) and PyTorch parity at 1e-9. Everything passes.
+
+**Packaging.** `scripts/package.sh v11` builds `pages-upload/` (bumps the service-worker cache, bundles `_worker.js`, writes `_routes.json` and `_headers`).
+
+**Deploy note.** On 2026-12-09 the Chrome extension refused dash.cloudflare.com ("could not verify this site's safety category"), and the built-in browser is signed out and can't pick local files. Bright uploads the zip himself: Create deployment → click the word **file** (not "folder") → select the zip.

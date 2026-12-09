@@ -1,6 +1,6 @@
 // Offline-capable shell: app + model data cached; /api/* always goes to the network
 // (the UI already falls back to deterministic answers when offline).
-const CACHE = "workbench-v10";
+const CACHE = "workbench-v11";
 const CORE = ["/", "/data/dashboard_data.json", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (e) => {

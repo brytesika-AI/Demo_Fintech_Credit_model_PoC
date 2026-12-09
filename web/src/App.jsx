@@ -3,13 +3,14 @@ import {
   Bar, BarChart, CartesianGrid, Cell, ComposedChart, LabelList, Legend, Line, LineChart, ReferenceLine,
   ResponsiveContainer, Scatter, Tooltip, XAxis, YAxis,
 } from "recharts";
-import { scoreBorrower } from "./lib/scoring.js";
+import { scoreBorrower, tierFor } from "./lib/scoring.js";
+import { scoreRows, applyFilters, summarise, byMarket, parity, segmentMix, isFiltered, DEFAULT_FILTERS } from "./lib/portfolio.js";
 import { sanitiseExplainInput, templateExplanation } from "../../shared/explain.js";
 import AiLab from "./AiLab.jsx";
 import InstallButton from "./InstallButton.jsx";
 import Trust from "./Trust.jsx";
 import Context from "./Context.jsx";
-import Toolbar from "./Toolbar.jsx";
+import { DownloadMenu } from "./Toolbar.jsx";
 
 // ------------------------------------------------------------------ helpers
 const C = { ink: "#000039", slate: "#4B4F57", hair: "#DEDEE5", emerald: "#047857", emerald2: "#059669", teal: "#0D9488", amber: "#D97706", crimson: "#BE123C", mute: "#94A3B8" };
@@ -62,19 +63,220 @@ export default function App() {
   return <Workbench data={data} />;
 }
 
+const WS = [
+  { id: "overview", label: "Overview", sub: "KPIs and what leadership needs to know", icon: "M3 3h7v7H3zM14 3h7v4h-7zM14 10h7v11h-7zM3 13h7v8H3z" },
+  { id: "engine", label: "Decision engine", sub: "Score a borrower, explained in plain English", icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 5v4l3 2" },
+  { id: "portfolio", label: "Portfolio", sub: "Filtered risk, calibration and monitoring", icon: "M4 20V10M10 20V4M16 20v-7M22 20H2" },
+  { id: "trust", label: "Responsible AI", sub: "Models, fairness, calibration, fraud", icon: "M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6zM8.5 12l2.5 2.5 4.5-5" },
+  { id: "markets", label: "Markets", sub: "8 African markets: partners, rules, CPI", icon: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z" },
+  { id: "lab", label: "AI lab", sub: "Stress tests and analyst Q&A", icon: "M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" },
+];
+const Icon = ({ d, className = "h-[18px] w-[18px]" }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className={className}><path d={d} /></svg>
+);
+
+function useHashWs() {
+  const read = () => { const h = location.hash.replace("#/", "").replace("#", ""); return WS.some((w) => w.id === h) ? h : "overview"; };
+  const [ws, setWs] = useState(read);
+  useEffect(() => { const f = () => setWs(read()); addEventListener("hashchange", f); return () => removeEventListener("hashchange", f); }, []);
+  const go = (id) => { if (location.hash !== `#/${id}`) history.pushState(null, "", `#/${id}`); setWs(id); window.scrollTo(0, 0); };
+  return [ws, go];
+}
+
 function Workbench({ data }) {
+  const [ws, go] = useHashWs();
+  const [printing, setPrinting] = useState(false);
+  useEffect(() => {
+    const on = () => setPrinting(true), off = () => setPrinting(false);
+    addEventListener("beforeprint", on); addEventListener("afterprint", off);
+    return () => { removeEventListener("beforeprint", on); removeEventListener("afterprint", off); };
+  }, []);
+  const [flt, setFlt] = useState(DEFAULT_FILTERS);
+  const rows = useMemo(() => scoreRows(data), [data]);
+  const view = useMemo(() => applyFilters(rows, flt), [rows, flt]);
+  const live = useMemo(() => summarise(view), [view]);
+  const liveMarkets = useMemo(() => byMarket(view, data.meta.markets), [view, data]);
+  const liveParity = useMemo(() => parity(liveMarkets), [liveMarkets]);
+  const ctx = { data, rows, view, live, liveMarkets, liveParity, flt, setFlt, go };
+  const show = (id) => printing || ws === id;
+  const cur = WS.find((w) => w.id === ws);
+
+  return (
+    <div className="min-h-screen lg:flex">
+      <Sidebar ws={ws} go={go} data={data} />
+      <div className="min-w-0 flex-1">
+        <TopBar cur={cur} ctx={ctx} />
+        <main className="mx-auto max-w-[1360px] px-4 pb-14 pt-5 sm:px-7">
+          {show("overview") && <Overview ctx={ctx} />}
+          {show("engine") && <Engine ctx={ctx} />}
+          {show("portfolio") && <PortfolioWs ctx={ctx} />}
+          {show("trust") && <TrustWs ctx={ctx} />}
+          {show("markets") && <div className="print-break"><WsTitle id="markets" /><Context data={data} /></div>}
+          {show("lab") && <div className="print-break"><WsTitle id="lab" /><AiLab data={data} filters={flt} /></div>}
+          <NextPrev ws={ws} go={go} />
+          <Footer data={data} />
+        </main>
+      </div>
+    </div>
+  );
+}
+
+function Sidebar({ ws, go, data }) {
+  return (
+    <aside className="no-print sticky top-0 z-40 bg-navy text-white lg:h-screen lg:w-[248px] lg:shrink-0 lg:overflow-y-auto">
+      <div className="flex items-center gap-3 px-4 py-3 lg:block lg:px-5 lg:pb-4 lg:pt-6">
+        <div className="min-w-0 flex-1">
+          <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-jlav">Proposal for JUMO</div>
+          <div className="text-[15px] font-semibold leading-tight lg:mt-1 lg:text-[17px]">Credit &amp; Responsible-AI Workbench</div>
+          <a href={CV} target="_blank" rel="noreferrer" className="text-[11.5px] text-jyellow hover:underline">By: BryteSika Strategy AI</a>
+        </div>
+        <div className="lg:hidden"><InstallButton /></div>
+      </div>
+      <nav className="scroll flex gap-1 overflow-x-auto px-3 pb-3 lg:block lg:space-y-1 lg:overflow-visible lg:px-3 lg:pb-0">
+        {WS.map((w, i) => {
+          const on = ws === w.id;
+          return (
+            <button key={w.id} onClick={() => go(w.id)} aria-current={on ? "page" : undefined}
+              className={`group flex shrink-0 items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors lg:w-full lg:py-2.5 ${on ? "bg-white text-navy" : "text-white/75 hover:bg-white/10 hover:text-white"}`}>
+              <span className={`num hidden text-[10px] lg:inline ${on ? "text-navy/50" : "text-white/35"}`}>0{i + 1}</span>
+              <Icon d={w.icon} />
+              <span className="min-w-0">
+                <span className="block whitespace-nowrap text-[13px] font-semibold">{w.label}</span>
+                <span className={`hidden text-[11px] leading-snug lg:block ${on ? "text-slate2" : "text-white/45"}`}>{w.sub}</span>
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+      <div className="hidden space-y-2 px-5 pb-6 pt-6 lg:block">
+        <InstallButton />
+        <div className="rounded-lg border border-white/15 px-3 py-2.5 text-[11px] leading-relaxed text-white/60">
+          <div className="font-semibold text-white/85">Model stack</div>
+          LightGBM decides · scikit-learn validates · PyTorch challenges and screens fraud · Workers AI explains
+        </div>
+        <div className="text-[10.5px] text-white/40">{data.meta.is_synthetic ? "Synthetic sample in the Zindi schema" : "Zindi data"} · v11</div>
+      </div>
+    </aside>
+  );
+}
+
+const SEGS = ["Prime Repeat", "Thin-File Growth", "Macro-Stressed", "Decline / High Risk"];
+function TopBar({ cur, ctx }) {
+  const { data, flt, setFlt, live } = ctx;
+  const [openF, setOpenF] = useState(false);
+  const nActive = flt.markets.length + flt.segments.length + (flt.period !== "oot") + (flt.fraud !== "all");
+  const tog = (k, v) => setFlt((f) => ({ ...f, [k]: f[k].includes(v) ? f[k].filter((x) => x !== v) : [...f[k], v] }));
+  const chip = (on) => `rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${on ? "border-navy bg-navy text-white" : "border-hair bg-white text-slate2 hover:border-navy hover:text-navy"}`;
+  const seg = (on) => `px-2.5 py-1 text-[11.5px] font-medium ${on ? "bg-navy text-white" : "text-slate2 hover:text-navy"}`;
+  const filtered = isFiltered(flt);
+  return (
+    <div className="no-print z-30 border-b border-hair bg-canvas/95 backdrop-blur lg:sticky lg:top-0">
+      <div className="mx-auto flex max-w-[1360px] flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5 sm:px-7">
+        <div className="mr-auto min-w-0">
+          <div className="text-[15px] font-semibold text-ink">{cur.label}</div>
+          <div className="text-[11.5px] text-slate2">{cur.sub}</div>
+        </div>
+        <span className="num rounded-full bg-white px-2.5 py-1 text-[11px] text-slate2 shadow-[0_0_0_1px_#DEDEE5]">{live.n.toLocaleString()} loans in view</span>
+        {filtered ? <button onClick={() => setFlt(DEFAULT_FILTERS)} className="text-[11.5px] font-semibold text-crimson hover:underline">Reset filters</button> : null}
+        <button onClick={() => setOpenF((o) => !o)} className="rounded-full border border-hair bg-white px-3 py-1 text-[12px] font-semibold text-navy lg:hidden">
+          Filters{nActive ? ` · ${nActive}` : ""} {openF ? "▴" : "▾"}
+        </button>
+        <DownloadMenu data={data} />
+      </div>
+      <div className={`mx-auto max-w-[1360px] flex-wrap items-center gap-x-4 gap-y-2 px-4 pb-2.5 sm:px-7 lg:flex ${openF ? "flex" : "hidden"}`}>
+        <FilterGroup label="Market">
+          <button className={chip(!flt.markets.length)} onClick={() => setFlt((f) => ({ ...f, markets: [] }))}>All 8</button>
+          {data.meta.markets.map((m) => (
+            <button key={m} className={chip(flt.markets.includes(m))} onClick={() => tog("markets", m)} title={m}>
+              <span className="num mr-1 text-[9.5px] opacity-60">{data.markets?.[m]?.code}</span>{m.replace("Côte d'Ivoire", "Côte d'Iv.").replace("South Africa", "S. Africa")}
+            </button>
+          ))}
+        </FilterGroup>
+        <FilterGroup label="Risk tier">
+          {SEGS.map((s) => <button key={s} className={chip(flt.segments.includes(s))} onClick={() => tog("segments", s)}>{s.replace(" / High Risk", "")}</button>)}
+        </FilterGroup>
+        <FilterGroup label="Period">
+          <div className="inline-flex overflow-hidden rounded-full border border-hair bg-white">
+            {[["oot", "Out-of-time"], ["dev", "Development"], ["all", "All"]].map(([v, l]) => <button key={v} className={seg(flt.period === v)} onClick={() => setFlt((f) => ({ ...f, period: v }))}>{l}</button>)}
+          </div>
+        </FilterGroup>
+        <FilterGroup label="Fraud flag">
+          <div className="inline-flex overflow-hidden rounded-full border border-hair bg-white">
+            {[["all", "All"], ["flagged", "Flagged"], ["clear", "Clear"]].map(([v, l]) => <button key={v} className={seg(flt.fraud === v)} onClick={() => setFlt((f) => ({ ...f, fraud: v }))}>{l}</button>)}
+          </div>
+        </FilterGroup>
+      </div>
+    </div>
+  );
+}
+const FilterGroup = ({ label, children }) => (
+  <div className="flex flex-wrap items-center gap-1.5">
+    <span className="mr-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-mute">{label}</span>{children}
+  </div>
+);
+
+function WsTitle({ id, note }) {
+  const w = WS.find((x) => x.id === id), i = WS.indexOf(w);
+  return (
+    <div className="band-label mb-3 mt-1"><span>0{i + 1}</span><span>{w.label}</span>
+      {note && <span className="ml-auto hidden text-[11px] font-medium normal-case tracking-normal text-mute sm:inline">{note}</span>}
+    </div>
+  );
+}
+
+function NextPrev({ ws, go }) {
+  const i = WS.findIndex((w) => w.id === ws), nx = WS[i + 1], pv = WS[i - 1];
+  return (
+    <div className="no-print mt-8 flex justify-between gap-3">
+      {pv ? <button onClick={() => go(pv.id)} className="rounded-lg border border-hair bg-white px-4 py-2.5 text-left text-[12px] hover:border-navy"><span className="text-mute">← Previous</span><div className="font-semibold text-ink">{pv.label}</div></button> : <span />}
+      {nx && <button onClick={() => go(nx.id)} className="rounded-lg bg-navy px-4 py-2.5 text-right text-[12px] text-white hover:bg-navy-2"><span className="text-white/60">Next →</span><div className="font-semibold">{nx.label}</div></button>}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------- workspaces
+function Overview({ ctx }) {
+  const { data, live, liveParity, flt } = ctx;
+  return (
+    <div>
+      <Header data={data} live={live} liveParity={liveParity} filtered={isFiltered(flt)} period={flt.period} />
+      <ExecSummary data={data} />
+      <QuickLinks go={ctx.go} />
+    </div>
+  );
+}
+
+function QuickLinks({ go }) {
+  return (
+    <div className="no-print mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+      {WS.slice(1).map((w) => (
+        <button key={w.id} onClick={() => go(w.id)} className="card flex items-start gap-3 px-4 py-3.5 text-left transition-shadow hover:shadow-[0_0_0_2px_#000039]">
+          <span className="rounded-lg bg-jlav/40 p-2 text-navy"><Icon d={w.icon} /></span>
+          <span><span className="block text-[13px] font-semibold text-ink">{w.label} →</span><span className="text-[11.5px] leading-snug text-slate2">{w.sub}</span></span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Engine({ ctx }) {
+  const { data, flt } = ctx;
   const { borrowers, features } = data;
   const labels = Object.fromEntries(features.map((f) => [f.name, f.label]));
-  const [lane, setLane] = useState(() => (borrowers.find((b) => b.market === "Kenya") ?? borrowers[0]).market);
-  const laneBorrowers = borrowers.filter((b) => b.market === lane);
-  const [selId, setSelId] = useState(() => (borrowers.find((b) => b.market === lane && b.segment !== "Decline / High Risk") ?? borrowers[0]).id);
+  const pool = borrowers.filter((b) => (!flt.markets.length || flt.markets.includes(b.market)));
+  const usable = pool.length ? pool : borrowers;
+  const [lane, setLane] = useState(() => (usable.find((b) => b.market === "Kenya") ?? usable[0]).market);
+  useEffect(() => { if (flt.markets.length && !flt.markets.includes(lane)) setLane(flt.markets[0]); }, [flt.markets.join()]);
+  const laneAll = borrowers.filter((b) => b.market === lane);
+  const segPick = laneAll.filter((b) => !flt.segments.length || flt.segments.includes(b.segment));
+  const laneBorrowers = segPick.length ? segPick : laneAll;
+  const [selId, setSelId] = useState(() => (laneBorrowers.find((b) => b.segment !== "Decline / High Risk") ?? laneBorrowers[0]).id);
   useEffect(() => {
     if (!laneBorrowers.some((b) => b.id === selId)) setSelId((laneBorrowers.find((b) => b.segment !== "Decline / High Risk") ?? laneBorrowers[0]).id);
-  }, [lane]);
+  }, [lane, flt.segments.join()]);
   const base = borrowers.find((b) => b.id === selId) ?? laneBorrowers[0];
   const [overrides, setOverrides] = useState({});
   useEffect(() => { setOverrides({}); }, [selId]);
-
   const feats = { ...base.features, ...overrides };
   const result = useMemo(() => scoreBorrower(data, feats, base.capacity, base.market), [data, selId, JSON.stringify(overrides)]);
   const baseline = useMemo(() => scoreBorrower(data, base.features, base.capacity, base.market), [data, selId]);
@@ -82,40 +284,194 @@ function Workbench({ data }) {
     .map((f, i) => ({ key: f, label: labels[f], value: feats[f], shap: result.shap[i] }))
     .sort((a, b) => Math.abs(b.shap) - Math.abs(a.shap));
   const changed = Object.keys(overrides).length > 0;
-
   return (
-    <div className="mx-auto max-w-[1400px] px-4 pb-12 pt-0 sm:px-8">
-      <Toolbar data={data} />
-      <Header data={data} />
-      <div id="summary" className="scroll-mt-16"><ExecSummary data={data} /></div>
-
-      <div id="engine" className="band-label mt-8 scroll-mt-16"><span>02</span><span>Customer decision engine</span><span className="ml-auto text-[11px] font-medium normal-case tracking-normal text-mute">Pick a borrower, move a slider: score, limit and reasons update instantly</span></div>
-      <div className="grid gap-5 lg:grid-cols-2">
+    <div className="print-break">
+      <WsTitle id="engine" note="Pick a borrower, move a slider: the score, limit, reasons and plain-English explanation update" />
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,6fr)_minmax(0,5fr)]">
         <Inspector {...{ data, lane, setLane, laneBorrowers, selId, setSelId, base, result, baseline, feats, overrides, setOverrides, changed }} />
-        <section className="card flex flex-col">
-          <ShapPanel drivers={drivers.slice(0, 5)} result={result} baseValue={data.model.base_value} base={base} />
-          <div className="border-t border-hair" />
-          <FairnessPanel fairness={data.fairness} />
-        </section>
+        <div className="space-y-5">
+          <Copilot base={base} result={result} drivers={drivers} feats={feats} />
+          <section className="card"><ShapPanel drivers={drivers.slice(0, 5)} result={result} baseValue={data.model.base_value} base={base} /></section>
+          <ModelVerdicts data={data} result={result} base={base} />
+        </div>
       </div>
-
-      <div id="briefing" className="band-label mt-8 scroll-mt-16"><span>03</span><span>AI-written decision notice &amp; risk memo</span><span className="ml-auto text-[11px] font-medium normal-case tracking-normal text-mute">Live Cloudflare Workers AI</span></div>
-      <Copilot base={base} result={result} drivers={drivers} feats={feats} />
-
-      <Fold id="trust" open n="04" title="Models used & Responsible-AI checks" summary="7 components · calibration health · fraud separation · automated checks">
-        <div className="-mt-5"><Trust data={data} /></div>
-      </Fold>
-      <Fold id="africa" open n="05" title="African market context" summary="8 markets · verified partners, regulators and current CPI">
-        <Context data={data} />
-      </Fold>
-      <Fold id="lab" open n="06" title="Ask the portfolio: AI stress test & analyst Q&A" summary="Plain-English scenarios, re-scored live">
-        <AiLab data={data} />
-      </Fold>
-      <Fold id="governance" n="07" title="Technical appendix: model governance" summary="Drivers, champion vs challenger, calibration, vintage, drift">
-        <div className="-mt-5"><Governance data={data} /></div>
-      </Fold>
-      <Footer data={data} />
     </div>
+  );
+}
+
+function ModelVerdicts({ data, result, base }) {
+  const ch = result.challenger, gap = ch == null ? null : ch - result.pd;
+  const chTier = ch == null ? null : tierFor(data.policy, ch).tier;
+  return (
+    <section className="card">
+      <div className="card-h">
+        <div className="card-t">Three models, one decision</div>
+        <h2 className="action">LightGBM decides; the PyTorch challenger {chTier === result.tier.tier ? "agrees on the grade" : `would grade ${base.id} ${chTier}, so the case is logged for review`}; fraud is screened separately.</h2>
+      </div>
+      <div className="grid grid-cols-3 divide-x divide-hair">
+        {[
+          ["Champion · LightGBM", pct(result.pd, 2), `Grade ${result.tier.tier} · decides`, "text-ink"],
+          ["Challenger · PyTorch MLP", ch == null ? "–" : pct(ch, 2), gap == null ? "" : `${gap >= 0 ? "+" : ""}${(gap * 100).toFixed(2)} pts · grade ${chTier} · monitor only`, Math.abs(gap ?? 0) > 0.02 ? "text-amber2" : "text-ink"],
+          ["Fraud · PyTorch MLP", result.fraud == null ? "–" : pct(result.fraud, 1), result.fraudFlag ? "Refer to fraud ops" : "Clear · never changes credit", result.fraudFlag ? "text-crimson" : "text-good"],
+        ].map(([k, v, n, c]) => (
+          <div key={k} className="px-4 py-3.5">
+            <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">{k}</div>
+            <div className={`num mt-1 text-[22px] font-semibold ${c}`}>{v}</div>
+            <div className="text-[11px] text-slate2">{n}</div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function PortfolioWs({ ctx }) {
+  const { data, view, live, liveMarkets, liveParity, flt } = ctx;
+  const mix = segmentMix(view, SEGS);
+  const axis = { fontSize: 10, fill: C.mute, fontFamily: "JetBrains Mono" };
+  const cal = (live.deciles ?? []).map((d) => ({ decile: `D${d.decile}`, Predicted: +(d.predicted * 100).toFixed(2), Actual: +(d.observed * 100).toFixed(2) }));
+  const mk = liveMarkets.map((m) => ({ market: m.market.replace("Côte d'Ivoire", "Côte d'Iv.").replace("South Africa", "S. Africa"), "Mean PD": +(m.mean_pd * 100).toFixed(2), "Actual default": +(m.default_rate * 100).toFixed(2), Approval: +(m.approval * 100).toFixed(1) }));
+  const worst = [...liveMarkets].sort((a, b) => b.default_rate - a.default_rate)[0];
+  const nBad = Math.round((live.default_rate ?? 0) * live.n);
+  const reliable = live.n >= 150 && nBad >= 10;   // below this, ranking and calibration statistics are noise
+  const g = (v) => (reliable ? v : "–");
+  const head = !live.n ? "No loans match these filters: widen the selection."
+    : `${live.n.toLocaleString()} loans in view: ${pct(live.default_rate)} actually defaulted against ${pct(live.mean_pd)} predicted${worst && liveMarkets.length > 1 ? `; ${worst.market} carries the most risk` : ""}.${reliable ? "" : ` Only ${nBad} default${nBad === 1 ? "" : "s"} in this slice, too few for reliable Gini, KS or calibration: widen the filters.`}`;
+  const tiles = [
+    ["Gini (LightGBM)", g(f2(live.gini, 3)), reliable ? (live.challenger_gini != null ? `PyTorch challenger ${f2(live.challenger_gini, 3)} · stratified sample` : "") : `needs ≥ 10 defaults (has ${nBad})`],
+    ["KS", g(f2(live.ks, 3)), reliable ? "best good/bad separation" : "too few defaults"],
+    ["Brier · ECE (pts)", g(`${f2(live.brier, 4)} · ${f2((live.ece ?? 0) * 100, 2)}`), reliable ? "calibration: lower is better" : "too few defaults"],
+    ["Approval rate", pct(live.approval), liveParity ? `AIR ${f2(liveParity.air, 2)} (${liveParity.lowest} ÷ ${liveParity.highest})` : "select ≥ 2 markets for parity"],
+    ["Requests trimmed", pct(live.trimmed, 0), "asked above the safe cap"],
+    ["Fraud-flagged", pct(live.fraud_flag_rate), "PyTorch fraud model, top 5%"],
+  ];
+  return (
+    <div className="print-break">
+      <WsTitle id="portfolio" note="Every number on this page recalculates from the filters above" />
+      <section className="card">
+        <div className="card-h"><div className="card-t">Filtered portfolio · {flt.period === "oot" ? "out-of-time" : flt.period === "dev" ? "development" : "all periods"}</div><h2 className="action">{head}</h2></div>
+        <div className="grid grid-cols-2 border-t border-hair md:grid-cols-3 xl:grid-cols-6">
+          {tiles.map(([k, v, n]) => (
+            <div key={k} className="border-hair px-5 py-3.5 [&:not(:first-child)]:border-l">
+              <div className="text-[11px] font-semibold text-slate2">{k}</div>
+              <div className="num mt-1 text-[22px] font-semibold text-ink">{live.n ? v : "–"}</div>
+              <div className="text-[10.5px] leading-snug text-mute">{n}</div>
+            </div>
+          ))}
+        </div>
+      </section>
+      {live.n > 0 && (
+        <div className="mt-5 grid gap-5 lg:grid-cols-2">
+          <section className="card">
+            <div className="card-h"><div className="card-t">By market</div><h2 className="action">Predicted vs actual default, and approval, for each market in view.</h2></div>
+            <div className="h-[260px] px-4 pb-4">
+              <ResponsiveContainer>
+                <BarChart data={mk} margin={{ left: -14, right: 6, top: 10, bottom: 18 }}>
+                  <CartesianGrid vertical={false} stroke="#F1F5F9" />
+                  <XAxis dataKey="market" tick={{ fontSize: 10, fill: C.slate }} interval={0} angle={-25} textAnchor="end" height={40} axisLine={{ stroke: C.hair }} tickLine={false} />
+                  <YAxis tick={axis} unit="%" axisLine={false} tickLine={false} />
+                  <Tooltip formatter={(v) => `${v}%`} contentStyle={{ fontSize: 12, borderRadius: 8 }} />
+                  <Legend wrapperStyle={{ fontSize: 11 }} iconSize={8} />
+                  <Bar dataKey="Mean PD" fill="#D3B5E8" barSize={12} isAnimationActive={false} />
+                  <Bar dataKey="Actual default" fill="#000039" barSize={12} isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </section>
+          <section className="card">
+            {!reliable && <div className="border-b border-amber-200 bg-amber-50 px-6 py-2 text-[12px] text-amber-800">Too few defaults in this slice for a meaningful calibration curve.</div>}
+            <div className="card-h"><div className="card-t">Calibration in view</div><h2 className="action">Predicted vs actual default rate by risk decile: bars and line should track each other.</h2></div>
+            <div className="h-[260px] px-4 pb-4">
+              <ResponsiveContainer>
+                <ComposedChart data={reliable ? cal : []} margin={{ left: -14, right: 6, top: 10 }}>
+                  <CartesianGrid vertical={false} stroke="#F1F5F9" />
+                  <XAxis dataKey="decile" tick={axis} axisLine={{ stroke: C.hair }} tickLine={false} />
+                  <YAxis tick={axis} unit="%" axisLine={false} tickLine={false} />
+                  <Tooltip formatter={(v) => `${v}%`} contentStyle={{ fontSize: 12, borderRadius: 8 }} />
+                  <Legend wrapperStyle={{ fontSize: 11 }} iconSize={8} />
+                  <Bar dataKey="Predicted" fill="#D3B5E8" barSize={16} isAnimationActive={false} />
+                  <Line dataKey="Actual" stroke="#000039" strokeWidth={2} dot={{ r: 2.5 }} isAnimationActive={false} />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+          </section>
+          <section className="card lg:col-span-2">
+            <div className="card-h"><div className="card-t">Risk-tier mix</div><h2 className="action">How the loans in view split across the four policy segments, with each segment's actual default rate.</h2></div>
+            <div className="grid gap-px bg-hair sm:grid-cols-4">
+              {mix.map((m) => (
+                <div key={m.segment} className="bg-white px-5 py-3.5">
+                  <div className="text-[12px] font-semibold text-ink">{m.segment}</div>
+                  <div className="mt-2 h-2 rounded-full bg-canvas"><div className="h-2 rounded-full bg-navy" style={{ width: `${(m.share * 100).toFixed(1)}%` }} /></div>
+                  <div className="num mt-1.5 text-[12px] text-slate2">{pct(m.share)} of loans · {m.default_rate == null ? "–" : pct(m.default_rate)} defaulted</div>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>
+      )}
+      <div className="mt-5"><Governance data={data} markets={flt.markets} /></div>
+    </div>
+  );
+}
+
+function TrustWs({ ctx }) {
+  const { data } = ctx;
+  return (
+    <div className="print-break">
+      <WsTitle id="trust" note="scikit-learn · PyTorch · LightGBM · Workers AI" />
+      <ModelCompare data={data} />
+      <div className="mt-5"><Trust data={data} /></div>
+      <section className="card mt-5"><FairnessPanel fairness={data.fairness} /></section>
+    </div>
+  );
+}
+
+function ModelCompare({ data }) {
+  const ms = data.ml_stack;
+  if (!ms) return null;
+  const best = [...ms.comparison].sort((a, b) => b.gini - a.gini)[0];
+  return (
+    <section className="card">
+      <div className="card-h">
+        <div className="card-t">Champion vs challenger · out-of-time</div>
+        <h2 className="action">The PyTorch neural net comes within {f2(ms.comparison[0].gini - ms.comparison[1].gini, 3)} Gini of LightGBM but cannot be explained exactly or held monotone, so LightGBM stays the decider and PyTorch runs alongside as the challenger.</h2>
+      </div>
+      <div className="overflow-x-auto px-6 pb-2">
+        <table className="w-full min-w-[760px] text-[12.5px]">
+          <thead className="text-left text-[10.5px] uppercase tracking-[0.06em] text-slate2">
+            <tr className="border-b border-hair">{["Model", "Library", "Role", "Gini", "KS", "Brier", "Explanation", "Monotone"].map((h) => <th key={h} className="py-2 pr-3 font-semibold">{h}</th>)}</tr>
+          </thead>
+          <tbody>
+            {ms.comparison.map((c) => (
+              <tr key={c.model} className="border-b border-hair last:border-0">
+                <td className="py-2.5 pr-3 font-semibold text-ink">{c.model}{c === best && <span className="ml-1.5 chip border-emerald-200 bg-emerald-50 px-1.5 py-0 text-[10px] text-emerald-800">best Gini</span>}</td>
+                <td className="num py-2.5 pr-3 text-slate2">{c.library}</td>
+                <td className="py-2.5 pr-3 text-slate2">{c.role}</td>
+                <td className="num py-2.5 pr-3 font-semibold text-ink">{f2(c.gini, 3)}</td>
+                <td className="num py-2.5 pr-3">{f2(c.ks, 3)}</td>
+                <td className="num py-2.5 pr-3">{f2(c.brier, 4)}</td>
+                <td className="py-2.5 pr-3">{c.explain}</td>
+                <td className="py-2.5">{c.monotone ? "✓" : "–"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="grid gap-px border-t border-hair bg-hair sm:grid-cols-3">
+        {[
+          ["scikit-learn rolling-origin CV", `Gini ${f2(ms.cv.mean, 3)} ± ${f2(ms.cv.sd, 3)}`, `${ms.cv.folds.length} time-ordered folds: ${ms.cv.folds.map((g) => g.toFixed(2)).join(" · ")}`],
+          ["Isotonic recalibration (scikit-learn)", `Brier ${f2(ms.sklearn_calibration.brier_isotonic, 4)} vs ${f2(ms.sklearn_calibration.brier_raw, 4)}`, ms.sklearn_calibration.brier_isotonic < ms.sklearn_calibration.brier_raw ? "Candidate improves calibration: queue for Risk sign-off" : "No gain while calibrated: held in reserve, not applied"],
+          ["Champion–challenger agreement", `${pct(ms.tier_agreement, 0)} same grade`, `PyTorch ${data.ml_stack.torch_credit.architecture} · ${data.ml_stack.torch_credit.n_params.toLocaleString()} parameters`],
+        ].map(([k, v, n]) => (
+          <div key={k} className="bg-white px-5 py-3.5">
+            <div className="text-[11px] font-semibold text-slate2">{k}</div>
+            <div className="num mt-1 text-[17px] font-semibold text-ink">{v}</div>
+            <div className="text-[11px] leading-snug text-mute">{n}</div>
+          </div>
+        ))}
+      </div>
+      <p className="src px-6 py-2.5">{ms.decision}</p>
+    </section>
   );
 }
 
@@ -128,10 +484,13 @@ export const RAG = {
 };
 const rag = (v, goodIf, watchIf) => (goodIf(v) ? "good" : watchIf(v) ? "watch" : "bad");
 
-function Header({ data }) {
+function Header({ data, live, liveParity, filtered, period = "oot" }) {
   const { meta, metrics, fairness } = data;
-  const m = metrics.lightgbm;
-  const p = fairness.parity;
+  const useLive = filtered && live?.n >= 200 && live.gini != null;
+  const m = useLive ? { gini: live.gini, ks: live.ks, auc: live.auc } : metrics.lightgbm;
+  const p0 = fairness.parity;
+  const p = useLive ? (liveParity ? { adverse_impact_ratio: liveParity.air, four_fifths_pass: liveParity.air >= 0.8, lowest_market: liveParity.lowest } : null) : p0;
+  const scope = useLive ? `${live.n.toLocaleString()} filtered ${period === "dev" ? "development" : period === "all" ? "" : "unseen "}loans` : `${meta.n_oot.toLocaleString()} unseen loans`;
   const giniS = rag(m.gini, (v) => v >= 0.4, (v) => v >= 0.3);
   const ksS = rag(m.ks, (v) => v >= 0.3, (v) => v >= 0.2);
   const airS = p ? rag(p.adverse_impact_ratio, (v) => v >= 0.9, (v) => v >= 0.8) : "watch";
@@ -147,7 +506,6 @@ function Header({ data }) {
             Alternative-data credit &amp; Responsible AI · Proposal prepared for JUMO
           </p>
           <div className="flex items-center gap-2">
-            <InstallButton />
             <span className={`chip ${meta.is_synthetic ? "border-jyellow/60 bg-jyellow/10 text-jyellow" : "border-emerald-300 bg-emerald-50 text-emerald-800"}`}>
               {meta.is_synthetic ? "Synthetic sample · Zindi schema" : "Zindi African Credit Scoring data"}
             </span>
@@ -169,9 +527,9 @@ function Header({ data }) {
         </div>
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-4">
-        <Kpi s={giniS} label="Risk ranking power" metric="OOT Gini" value={f2(m.gini, 3)} note={`${m.gini >= metrics.scorecard.gini ? "▲" : "▼"} ${f2(Math.abs(metrics.gini_lift), 3)} vs simple scorecard`} />
-        <Kpi s={ksS} label="Separation & accuracy" metric={ch ? "KS · Brier" : "KS"} value={ch ? `${f2(m.ks, 2)} · ${f2(ch.oot.brier, 3)}` : f2(m.ks, 3)} note={`AUC ${f2(m.auc, 3)} on ${meta.n_oot.toLocaleString()} unseen loans`} />
-        <Kpi s={airS} label={`Fairness across ${nM} markets`} metric="Approval parity (AIR)" value={p ? `${f2(p.adverse_impact_ratio, 2)}×` : "n/a"} note={p ? `${p.four_fifths_pass ? "Passes" : "Fails"} four-fifths rule · lowest ${p.lowest_market}` : "single market"} />
+        <Kpi s={giniS} label="Risk ranking power" metric={useLive ? "Gini · filtered" : "OOT Gini"} value={f2(m.gini, 3)} note={useLive ? `on ${scope}` : `${m.gini >= metrics.scorecard.gini ? "▲" : "▼"} ${f2(Math.abs(metrics.gini_lift), 3)} vs simple scorecard`} />
+        <Kpi s={ksS} label="Separation & accuracy" metric={ch ? "KS · Brier" : "KS"} value={ch ? `${f2(m.ks, 2)} · ${f2(useLive ? live.brier : ch.oot.brier, 3)}` : f2(m.ks, 3)} note={`AUC ${f2(m.auc, 3)} on ${scope}`} />
+        <Kpi s={airS} label={useLive ? "Fairness in view" : `Fairness across ${nM} markets`} metric="Approval parity (AIR)" value={p ? `${f2(p.adverse_impact_ratio, 2)}×` : "n/a"} note={p ? `${p.four_fifths_pass ? "Passes" : "Fails"} four-fifths rule · lowest ${p.lowest_market}` : "Select 2+ markets to measure parity"} />
         <Kpi s={psiS} label="Drift & calibration" metric={ch ? `PSI · ${ch.status}` : "Score PSI"} value={f2(metrics.score_psi, 3)} note={ch ? `${calOk ? "Calibrated" : "Recalibration triggered"}: ECE ${f2(ch.oot.ece * 100, 2)} pts, slope ${f2(ch.oot.slope, 2)}` : psiS === "good" ? "Stable" : "Drifting"} />
       </div>
     </header>
@@ -573,7 +931,13 @@ function Row({ k, v, ok, n }) {
 function Copilot({ base, result, drivers, feats }) {
   const [state, setState] = useState({ status: "idle" });
   const key = `${base.id}|${result.pd.toFixed(6)}|${result.limit}`;
-  useEffect(() => { setState({ status: "idle" }); }, [key]);
+  // plain-English explanation appears automatically: instant deterministic draft, then the live AI version
+  useEffect(() => {
+    const { value } = sanitiseExplainInput(payload);
+    if (value) setState({ status: "draft", ...templateExplanation(value), source: "template", reason: "Instant draft from the model's own numbers; live AI version loading…" });
+    const t = setTimeout(() => generate(true), 900);
+    return () => clearTimeout(t);
+  }, [key]);
   const payload = {
     market: base.market,
     channel: base.channel,
@@ -587,15 +951,15 @@ function Copilot({ base, result, drivers, feats }) {
     shap_drivers: drivers.slice(0, 5).map((d) => ({ label: d.label, value: d.value ?? undefined, shap: Number(d.shap.toFixed(4)) })),
   };
 
-  async function generate() {
-    setState({ status: "loading" });
+  async function generate(auto = false) {
+    if (!auto) setState({ status: "loading" });
     try {
       const r = await fetch("/api/explain", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
       if (!r.ok || !(r.headers.get("content-type") || "").includes("json")) throw new Error(`endpoint HTTP ${r.status}`);
       setState({ status: "done", ...(await r.json()) });
     } catch (e) {
       const { value } = sanitiseExplainInput(payload);
-      setState({ status: "done", ...templateExplanation(value), source: "template", reason: `API unreachable (${e.message}): generated in browser` });
+      setState({ status: "done", ...templateExplanation(value), source: "template", reason: "Live AI unavailable here: showing the deterministic plain-English explanation built from the same numbers." });
     }
   }
 
@@ -604,8 +968,8 @@ function Copilot({ base, result, drivers, feats }) {
     <section className="card">
       <div className="card-h flex flex-wrap items-end justify-between gap-3">
         <div>
-          <div className="card-t">Regulatory &amp; portfolio briefing · {base.id}</div>
-          <h2 className="action">The language model writes the briefing but cannot change the score: any figure not supplied by the model is rejected.</h2>
+          <div className="card-t">Why this decision, in plain English · {base.id}</div>
+          <h2 className="action">AI explains the decision in everyday language but cannot change it: any figure the model did not supply is rejected.</h2>
         </div>
         <span className="chip border-emerald-200 bg-emerald-50 text-emerald-800">Grounded on Deterministic SHAP • Zero PII Passed to LLM</span>
       </div>
@@ -613,9 +977,9 @@ function Copilot({ base, result, drivers, feats }) {
         <div className="flex flex-wrap items-center gap-3">
           <button onClick={generate} disabled={state.status === "loading"}
             className="inline-flex items-center gap-2 rounded-lg bg-navy px-4 py-2.5 text-[13.5px] font-semibold text-white hover:bg-navy-2 disabled:opacity-60">
-            {state.status === "loading" ? <><span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />Generating…</> : "Generate Live Regulatory & Portfolio Briefing"}
+            {state.status === "loading" ? <><span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />Writing…</> : "Regenerate with live AI"}
           </button>
-          {state.status === "done" && (
+          {(state.status === "done" || state.status === "draft") && (
             <span className={`chip ${live ? "border-emerald-300 bg-emerald-50 text-emerald-800" : "border-hair bg-canvas text-slate2"}`}>
               {live ? `Live Workers AI · ${String(state.model ?? "").split("/").pop()}${state.latency_ms ? ` · ${state.latency_ms} ms` : ""}` : "Deterministic template fallback"}
             </span>
@@ -625,9 +989,9 @@ function Copilot({ base, result, drivers, feats }) {
         <div className="num mt-3 rounded-lg bg-canvas px-3 py-2 text-[11px] leading-relaxed text-slate2">
           payload → market {payload.market} · channel {payload.channel} · pd_percent {payload.pd_percent} · risk_tier {payload.risk_tier} · safe_limit {payload.currency} {Math.round(payload.safe_limit).toLocaleString()} · shap_drivers [{payload.shap_drivers.map((d) => d.label).join(", ")}]
         </div>
-        <div className="mt-4 grid gap-4 md:grid-cols-2">
-          <Memo title="Customer Decision Notice" sub="POPIA Sec. 71 / CBK compliant" text={state.customer_notice} status={state.status} />
-          <Memo title="Portfolio Strategy Risk Note" sub="For JUMO Portfolio Strategy" text={state.portfolio_memo ?? state.risk_note} status={state.status} />
+        <div className="mt-4 grid gap-4 2xl:grid-cols-2">
+          <Memo title="What we tell the customer" sub={`${base.market} credit & data-protection rules`} text={state.customer_notice} status={state.status} />
+          <Memo title="What it means for the portfolio" sub="For JUMO Portfolio Strategy" text={state.portfolio_memo ?? state.risk_note} status={state.status} />
         </div>
       </div>
     </section>
@@ -655,8 +1019,9 @@ function Memo({ title, sub, text, status }) {
 }
 
 // =================================================================== appendix: governance
-function Governance({ data }) {
-  const { metrics, calibration, iv, vintage, meta, driver_share } = data;
+function Governance({ data, markets = [] }) {
+  const { metrics, calibration, iv, meta, driver_share } = data;
+  const vintage = markets.length ? data.vintage.filter((v) => markets.includes(v.market)) : data.vintage;
   const top2 = driver_share.slice(0, 2);
   const share2 = top2.reduce((s, d) => s + d.share, 0);
   const calib = calibration.map((c) => ({ decile: c.decile, Predicted: +(c.predicted * 100).toFixed(2), Observed: +(c.observed * 100).toFixed(2) }));
@@ -716,7 +1081,7 @@ function Governance({ data }) {
             <YAxis tick={axis} unit="%" axisLine={false} tickLine={false} />
             <Tooltip formatter={(v) => `${v}%`} contentStyle={{ fontSize: 12, borderRadius: 8 }} />
             <Legend wrapperStyle={{ fontSize: 9.5 }} iconSize={7} />
-            {meta.markets.map((mk, i) => <Line key={mk} dataKey={mk} stroke={MCOL[i % MCOL.length]} strokeWidth={1.4} dot={false} connectNulls isAnimationActive={false} />)}
+            {meta.markets.filter((mk) => !markets.length || markets.includes(mk)).map((mk, i) => <Line key={mk} dataKey={mk} stroke={MCOL[i % MCOL.length]} strokeWidth={1.4} dot={false} connectNulls isAnimationActive={false} />)}
           </LineChart>
         </Mini>
       </div>

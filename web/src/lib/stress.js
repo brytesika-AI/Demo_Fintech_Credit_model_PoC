@@ -6,7 +6,8 @@ function scorePortfolio(data, params) {
   const { model, policy, portfolio } = data;
   const idx = Object.fromEntries(portfolio.columns.map((c, i) => [c, i]));
   const agg = {};
-  for (const [market, capacity, , observed, feats] of portfolio.rows) {
+  for (const [market, capacity, , observed, feats, , period] of portfolio.rows) {
+    if (period === "dev") continue; // stress tests run on the out-of-time book only
     const x = feats.map((v) => (v == null ? NaN : v));
     const hit = params && (params.market === "All" || params.market === market);
     if (hit) {

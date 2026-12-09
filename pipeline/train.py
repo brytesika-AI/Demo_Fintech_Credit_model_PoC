@@ -38,6 +38,7 @@ warnings.filterwarnings("ignore", message=".*shap values output has changed.*")
 from sklearn.linear_model import LogisticRegression
 
 from markets import MARKETS, PIPELINE_MARKETS
+import ml_stack as mls
 from sklearn.metrics import roc_auc_score, roc_curve
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -436,6 +437,30 @@ def main():
     }
     metrics["gini_lift"] = metrics["lightgbm"]["gini"] - metrics["scorecard"]["gini"]
 
+    # ---------------- scikit-learn: rolling-origin CV of the champion + calibration diagnostics
+    def _lgb_fold(a, b):
+        cut_ = a["disbursement_date"].quantile(0.85)
+        bst, _, _ = train_lgbm(a[a.disbursement_date < cut_], a[a.disbursement_date >= cut_], a, FEAT, [f[2] for f in feat_meta])
+        return bst.predict(b[FEAT])
+    cv = mls.rolling_cv(dev, FEAT, _lgb_fold)
+    sk_cal = mls.calibration_report(dev.target.to_numpy(), p_dev, oot.target.to_numpy(), p_oot)
+
+    # ---------------- PyTorch: credit challenger (MLP)
+    torch_credit = mls.TorchTabular(FEAT, hidden=(32, 16)).fit(trn, val)
+    tc_exp = torch_credit.export()
+    p_torch_oot = mls.score_export(tc_exp, oot)
+    comparison = [
+        {**mls.compare("LightGBM (champion)", oot.target, p_oot), "library": f"LightGBM {lgb.__version__}", "role": "Decides PD, tier and limit", "explain": "Exact TreeSHAP", "monotone": True},
+        {**mls.compare("PyTorch MLP (challenger)", oot.target, p_torch_oot), "library": tc_exp["framework"], "role": "Challenger: monitored, never decides", "explain": "Approximate only", "monotone": False},
+        {**mls.compare("WoE scorecard (benchmark)", oot.target, p_sc_oot), "library": f"scikit-learn {__import__('sklearn').__version__}", "role": "Transparent benchmark", "explain": "Points table", "monotone": True},
+    ]
+    agree = float(np.mean([tier_for(a)["tier"] == tier_for(b)["tier"] for a, b in zip(p_oot, p_torch_oot)]))
+    ml_stack = {"cv": cv, "sklearn_calibration": sk_cal, "comparison": comparison, "tier_agreement": agree,
+                "torch_credit": tc_exp,
+                "decision": "LightGBM stays champion: comparable or better ranking, monotone constraints and exact per-borrower explanations, which consumer-credit rules require."}
+    print(f"[sklearn] rolling CV Gini {cv['mean']:.3f} ± {cv['sd']:.3f} | isotonic Brier {sk_cal['brier_isotonic']:.4f} vs raw {sk_cal['brier_raw']:.4f}")
+    print("[compare] " + " | ".join(f"{c['model']}: Gini {c['gini']:.3f} Brier {c['brier']:.4f}" for c in comparison) + f" | tier agreement {agree:.1%}")
+
     # ---------------- calibration health
     oot["decile"] = pd.qcut(oot["pd"].rank(method="first"), 10, labels=False) + 1
     calib = (oot.groupby("decile").agg(predicted=("pd", "mean"), observed=("target", "mean"), n=("pd", "size"))
@@ -513,7 +538,11 @@ def main():
         fv = fdev["disbursement_date"].quantile(0.85)
         fraud_booster, _, fbest = train_lgbm(fdev[fdev.disbursement_date < fv], fdev[fdev.disbursement_date >= fv],
                                              fdev, fr_feats, [m for f, m in FRAUD_FEATURES if f in fr_feats])
-        foot["fraud_score"] = fraud_booster.predict(foot[fr_feats])
+        fraud_lgb_auc = float(roc_auc_score(foot.target, fraud_booster.predict(foot[fr_feats])))
+        # PyTorch fraud model (production fraud scorer); LightGBM kept as a benchmark
+        torch_fraud = mls.TorchTabular(fr_feats, hidden=(16, 8), epochs=80).fit(fdev[fdev.disbursement_date < fv], fdev[fdev.disbursement_date >= fv])
+        tf_exp = torch_fraud.export()
+        foot["fraud_score"] = mls.score_export(tf_exp, foot)
         foot["credit_pd"] = booster.predict(foot[FEAT])
         thr = float(np.quantile(foot.fraud_score, 1 - FRAUD_REVIEW_SHARE))
         flagged = foot[foot.fraud_score >= thr]
@@ -546,7 +575,7 @@ def main():
             "by_decile": foot.groupby("fdec").agg(score=("fraud_score", "mean"), fpd=("target", "mean"), n=("target", "size")).reset_index().to_dict("records"),
             "monitor": monitor, "baseline_farm_share": mu, "baseline_sd": sd,
             "synthetic_actor_capture_top5": float(flagged.synthetic_fraud_actor.sum() / max(foot.synthetic_fraud_actor.sum(), 1)) if has_actor else None,
-            "model": {"trees": export_trees(fraud_booster), "feature_order": fr_feats},
+            "model": {"type": "mlp", **tf_exp}, "lightgbm_benchmark_auc": fraud_lgb_auc,
             "fraud_loans_excluded_from_credit": n_fraud_excluded,
         }
         print(f"[fraud] OOT first loans {len(foot):,} FPD {fraud['fpd_rate']:.2%} | fraud AUC {fraud['auc']:.3f} vs credit-model AUC on FPD "
@@ -574,7 +603,8 @@ def main():
     base = float(np.ravel(explainer.expected_value)[-1])
     raw = booster.predict(sample[FEAT], raw_score=True)
     assert np.allclose(sv.sum(1) + base, raw, atol=1e-6), "SHAP additivity check failed"
-    fraud_scores = fraud_booster.predict(sample[fr_feats]) if fraud_booster is not None else [None] * len(sample)
+    fraud_scores = mls.score_export(tf_exp, sample) if fraud is not None else [None] * len(sample)
+    challenger_pd = mls.score_export(tc_exp, sample)
 
     borrowers, counter = [], {}
     for i, r in sample.iterrows():
@@ -592,6 +622,7 @@ def main():
             "pd": float(r.pd), "tier": r.tier, "segment": r.segment, "safe_limit": float(r.limit),
             "shap": [float(x) for x in sv[i]],
             "fraud_score": None if fraud_scores[i] is None else float(fraud_scores[i]),
+            "challenger_pd": float(challenger_pd[i]),
         })
     print("[borrowers]", len(borrowers), {s: sum(b["segment"] == s for b in borrowers) for s in seg_names})
 
@@ -601,17 +632,23 @@ def main():
     driver_share = sorted([{"feature": f, "label": l, "share": float(share[i])}
                            for i, (f, l, *_) in enumerate(feat_meta)], key=lambda d: -d["share"])
 
-    port = pd.concat([g.sample(min(len(g), 240), random_state=SEED) for _, g in oot.groupby("country_id")])
+    dev["capacity_used"] = dev["capacity"].fillna(dev["country_id"].map(POLICY["new_customer_capacity"]))
+    dev["period"], oot["period"] = "dev", "oot"
+    port = pd.concat([g.sample(min(len(g), n), random_state=SEED) for frame, n in ((dev, 140), (oot, 260))
+                      for _, g in frame.groupby("country_id")])
+    port["month_"] = port.disbursement_date.dt.strftime("%Y-%m")
     portfolio = {
         "columns": FEAT,
-        "rows": [[c, round(float(cap), 2), round(float(req), 2), int(t), [None if pd.isna(v) else round(float(v), 5) for v in r]]
-                 for c, cap, req, t, r in zip(port.country_id, port.capacity_used, port.Total_Amount, port.target, port[FEAT].to_numpy())],
-        "note": "Stratified OOT sample: [market, capacity, requested_amount, observed_default, features]",
+        "rows": [[c, round(float(cap), 2), round(float(req), 2), int(t), [None if pd.isna(v) else float(f"{v:.5g}") for v in r], m, per]
+                 for c, cap, req, t, r, m, per in zip(port.country_id, port.capacity_used, port.Total_Amount, port.target,
+                                                     port[FEAT].to_numpy(), port.month_, port.period)],
+        "note": "Stratified sample (140 development + 260 out-of-time loans per market): [market, capacity, requested_amount, observed_default, features, month, period]",
     }
 
     over_cap = float((oot["Total_Amount"] > oot["limit"]).mean())
     model_card = {
         "lightgbm_version": lgb.__version__, "shap_version": shap.__version__,
+        "sklearn_version": __import__("sklearn").__version__, "torch_version": __import__("torch").__version__,
         "objective": params["objective"], "num_leaves": params["num_leaves"],
         "learning_rate": params["learning_rate"], "min_child_samples": params["min_child_samples"],
         "n_trees": int(best), "n_features": len(FEAT), "telco_signals": has_telco, "dropped_features": dropped,
@@ -640,7 +677,7 @@ def main():
                                 else "approximate built-in annual CPI table (2021–24)",
         },
         "markets": markets_out, "pipeline_markets": PIPELINE_MARKETS,
-        "features": [{"name": n, "label": l, "monotone": m, "description": d} for n, l, m, d in feat_meta],
+        "features": [{"name": n, "label": l, "monotone": m, "description": d, "kind": "macro" if n == "macro_inflation" else "borrower"} for n, l, m, d in feat_meta],
         "metrics": metrics, "iv": iv_rows, "calibration": calib, "calibration_health": calibration_health_out,
         "vintage": vintage, "fairness": {"by_market": fairness, "parity": parity},
         "driver_share": driver_share,
@@ -649,7 +686,7 @@ def main():
                         for c, g in oot.groupby("country_id") for sname in seg_names],
         "channels": CHANNELS, "policy": POLICY, "inflation": inflation,
         "model": {"base_value": base, "trees": export_trees(booster), "feature_order": FEAT},
-        "fraud": fraud, "borrowers": borrowers,
+        "fraud": fraud, "borrowers": borrowers, "ml_stack": ml_stack,
     }
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(payload, separators=(",", ":"), default=lambda o: None if o != o else o))

@@ -12,3 +12,4 @@ worker/assets.gen.js
 worker/dist/
 pages-upload/
 *.zip
+handoff/

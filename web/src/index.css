@@ -25,6 +25,8 @@ html { scroll-behavior: auto; }
 details > summary { list-style: none; }
 details > summary::-webkit-details-marker { display: none; }
 @media print {
+  .print-break { break-before: page; }
+  aside, .no-print { display: none !important; }
   .no-print, nav, button, input[type="range"], select { display: none !important; }
   body { background: #fff; }
   .card { break-inside: avoid; }

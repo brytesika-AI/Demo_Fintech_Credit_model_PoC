@@ -161,12 +161,32 @@ export function expectedLoss(policy, pd, exposure) {
   return pd * policy.lgd * exposure;
 }
 
-/** Separate fraud model: probability of first-payment default from identity / network signals.
+/** Forward pass of an exported PyTorch MLP: median-impute → standardise → dense+ReLU … → sigmoid. */
+export function predictMLP(m, features) {
+  let h = m.feature_order.map((f, i) => {
+    const v = features[f];
+    const x = v == null || Number.isNaN(v) ? m.median[i] : v;
+    return (x - m.mean[i]) / m.std[i];
+  });
+  m.layers.forEach((L, li) => {
+    const out = L.W.map((row, j) => row.reduce((a, w, k) => a + w * h[k], L.b[j]));
+    h = li < m.layers.length - 1 ? out.map((v) => (v > 0 ? v : 0)) : out;
+  });
+  return 1 / (1 + Math.exp(-h[0]));
+}
+
+/** Separate fraud model (PyTorch MLP): probability of first-payment default from identity / network signals.
  *  Scored apart from credit PD; it never changes the credit tier or the safe limit. */
 export function predictFraud(data, features) {
   const fm = data.fraud?.model;
   if (!fm) return null;
-  return predictPD(fm, fm.feature_order.map((f) => (features[f] ?? NaN)));
+  return fm.type === "mlp" ? predictMLP(fm, features) : predictPD(fm, fm.feature_order.map((f) => (features[f] ?? NaN)));
+}
+
+/** PyTorch credit challenger PD (monitoring only). */
+export function predictChallenger(data, features) {
+  const m = data.ml_stack?.torch_credit;
+  return m ? predictMLP(m, features) : null;
 }
 
 export function fraudFlag(data, score) {
@@ -184,5 +204,5 @@ export function scoreBorrower(data, features, capacity, market) {
   const shap = treeShap(model, x);
   const segment = segmentFor(policy, pd, features);
   const fraud = predictFraud(data, features);
-  return { raw, pd, tier, segment, limit, shap, expectedLoss: expectedLoss(policy, pd, limit), fraud, fraudFlag: fraudFlag(data, fraud) };
+  return { raw, pd, tier, segment, limit, shap, expectedLoss: expectedLoss(policy, pd, limit), fraud, fraudFlag: fraudFlag(data, fraud), challenger: predictChallenger(data, features) };
 }

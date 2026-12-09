@@ -66,6 +66,10 @@ export function deterministicAnswer(q, f) {
   const m = f.model;
   const byM = Object.fromEntries((f.markets ?? []).map((x) => [x.market, x]));
   const mk = f.markets ?? [];
+  if (/pytorch|torch|neural|challenger|sklearn|scikit|champion|mlp/.test(t) && f.models) {
+    const [lg, pt, sc] = f.models.comparison;
+    return `LightGBM is the champion at Gini ${lg.gini.toFixed(3)} out of time; the PyTorch neural-net challenger scores ${pt.gini.toFixed(3)} and the scikit-learn WoE scorecard ${sc.gini.toFixed(3)}. The two main models agree on the risk grade for ${pc(f.models.tier_agreement, 0)} of loans, and scikit-learn rolling-origin cross-validation gives Gini ${f.models.rolling_cv_gini}. LightGBM stays the decider because it allows monotone constraints and exact per-borrower explanations. Next step: log every grade disagreement for monthly challenger review.`;
+  }
   if (/fraud|fpd|first[- ]payment|sim|bot|farm/.test(t) && f.fraud) {
     const fr = f.fraud;
     return `Fraud is scored by a separate model on first-payment default (FPD). Out-of-time FPD is ${pc(fr.fpd_rate)}; the fraud model's AUC is ${fr.auc.toFixed(3)}, and the top ${pc(fr.review_share, 0)} of scores default on the first payment at ${pc(fr.flagged_fpd_rate)}. ${pc(fr.flagged_with_low_credit_pd, 0)} of those flagged cases look safe to the credit model, which is why the two are kept apart. Next step: route the flagged queue to fraud operations, not credit.`;

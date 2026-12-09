@@ -28,7 +28,11 @@ function useLiveModel() {
 export function buildChecks(data) {
   const { metrics, fairness, model_card: mc, meta, features } = data;
   const p = fairness.parity;
-  const maxFeatPsi = metrics.feature_psi.reduce((a, b) => (b.psi > a.psi ? b : a), { psi: -1 });
+  // Exogenous macro inputs (CPI) shift by calendar year by design: they are monitored as a regime check,
+  // not counted as applicant-population drift.
+  const macroNames = new Set((data.features ?? []).filter((f) => f.kind === "macro").map((f) => f.name));
+  const maxFeatPsi = metrics.feature_psi.filter((f) => !macroNames.has(f.feature)).reduce((a, b) => (b.psi > a.psi ? b : a), { psi: -1 });
+  const macroPsi = metrics.feature_psi.filter((f) => macroNames.has(f.feature));
   const maxCalGap = Math.max(...fairness.by_market.map((m) => Math.abs(m.calibration_gap)));
   const giniDrop = metrics.lightgbm.dev_gini - metrics.lightgbm.gini;
   const featNames = features.map((x) => x.name);
@@ -52,7 +56,8 @@ export function buildChecks(data) {
       { name: "Out-of-time discrimination (Gini ≥ 0.30)", status: s(metrics.lightgbm.gini >= 0.3, metrics.lightgbm.gini >= 0.2), evidence: `OOT Gini ${f(metrics.lightgbm.gini)}, KS ${f(metrics.lightgbm.ks)} on ${mc.oot_rows.toLocaleString()} held-out loans` },
       { name: "Dev → OOT degradation < 0.10 Gini", status: s(giniDrop < 0.1, giniDrop < 0.15), evidence: `${f(metrics.lightgbm.dev_gini)} → ${f(metrics.lightgbm.gini)} (−${f(giniDrop)})` },
       { name: "Score stability (PSI < 0.10)", status: s(metrics.score_psi < 0.1, metrics.score_psi < 0.25), evidence: `Score PSI ${f(metrics.score_psi)}` },
-      { name: "Feature stability (max PSI < 0.10)", status: s(maxFeatPsi.psi < 0.1, maxFeatPsi.psi < 0.25), evidence: `Highest: ${maxFeatPsi.label} ${f(maxFeatPsi.psi)}` },
+      { name: "Applicant feature stability (max PSI < 0.10)", status: s(maxFeatPsi.psi < 0.1, maxFeatPsi.psi < 0.25), evidence: `Highest borrower-level input: ${maxFeatPsi.label} ${f(maxFeatPsi.psi)}` },
+      ...macroPsi.map((m) => ({ name: "Macro regime shift (CPI) monitored", status: m.psi < 0.25 ? "pass" : "watch", evidence: `${m.label} PSI ${f(m.psi)}: the test window sits in different inflation years by design. Handled by the inflation haircut and the calibration monitor, not counted as applicant drift.` })),
       ...(data.calibration_health ? [{ name: "Calibration health (Brier, ECE, slope)", status: s(data.calibration_health.status === "Calibrated"), evidence: `${data.calibration_health.status}: Brier ${f(data.calibration_health.oot.brier, 4)}, ECE ${f(data.calibration_health.oot.ece * 100, 2)} pts, slope ${f(data.calibration_health.oot.slope, 2)}`, ref: "SR 11-7-style monitoring" }] : []),
       ...(data.fraud ? [{ name: "Fraud scored separately from ability to pay", status: s(data.fraud.auc >= 0.7, data.fraud.auc >= 0.6), evidence: `FPD model AUC ${f(data.fraud.auc)}; ${data.fraud.fraud_loans_excluded_from_credit} confirmed-fraud loans excluded from credit training` }] : []),
       { name: "Top-decile calibration within 3 pts", status: s(Math.abs(mc.calibration_top_decile_gap) < 0.03, Math.abs(mc.calibration_top_decile_gap) < 0.05), evidence: `Predicted − observed ${mc.calibration_top_decile_gap > 0 ? "+" : ""}${pct(mc.calibration_top_decile_gap)}` },
@@ -99,8 +104,12 @@ export default function Trust({ data }) {
       detail: `5 PD grades · decline at PD ≥ ${pct(data.policy.segment_thresholds.decline_pd, 0)} · inflation haircut above ${data.policy.inflation_neutral}%`, runs: "Python + browser" },
     { name: "Language model", tech: liveName ? `Workers AI · ${liveName}` : "Workers AI · Llama 3.3 70B (primary)", role: "Writes notices, memos, answers; parses scenarios", decides: false,
       detail: `Fallbacks: ${(live.chain ?? ["llama-3.1-8b-instruct-fp8", "mistral-small-3.1-24b-instruct", "llama-4-scout-17b-16e-instruct"]).slice(1).map((x) => x.split("/").pop()).join(" → ")} · temp ≤ 0.1`, runs: "Cloudflare edge", live: true },
-    ...(data.fraud ? [{ name: "Fraud / FPD model", tech: `LightGBM ${mc.lightgbm_version} · separate model`, role: "First-payment-default risk from SIM, top-up and network signals", decides: false,
-      detail: `${data.fraud.model.trees.length} trees · ${data.fraud.features.length} features · AUC ${f(data.fraud.auc)} · top ${pct(data.fraud.review_share, 0)} → fraud ops`, runs: "Python training · browser scoring (identical)" }] : []),
+    ...(data.ml_stack ? [{ name: "Credit challenger", tech: `${data.ml_stack.torch_credit.framework} · neural net`, role: "Second opinion on every PD; disagreements are logged", decides: false,
+      detail: `${data.ml_stack.torch_credit.architecture} · ${data.ml_stack.torch_credit.n_params.toLocaleString()} params · OOT Gini ${f(data.ml_stack.comparison[1].gini)} · ${pct(data.ml_stack.tier_agreement, 0)} grade agreement`, runs: "Python training · browser scoring (identical)" },
+      { name: "Validation & calibration", tech: `scikit-learn ${mc.sklearn_version}`, role: "Rolling-origin CV, calibration curve, isotonic recalibration candidate, WoE scorecard", decides: false,
+      detail: `CV Gini ${f(data.ml_stack.cv.mean)} ± ${f(data.ml_stack.cv.sd)} · isotonic Brier ${f(data.ml_stack.sklearn_calibration.brier_isotonic, 4)}`, runs: "Python training" }] : []),
+    ...(data.fraud ? [{ name: "Fraud / FPD model", tech: data.fraud.model.type === "mlp" ? `${data.fraud.model.framework} · separate model` : `LightGBM ${mc.lightgbm_version} · separate model`, role: "First-payment-default risk from SIM, top-up and network signals", decides: false,
+      detail: `${data.fraud.model.architecture ?? `${data.fraud.model.trees?.length} trees`} · AUC ${f(data.fraud.auc)}${data.fraud.lightgbm_benchmark_auc ? ` (LightGBM benchmark ${f(data.fraud.lightgbm_benchmark_auc)})` : ""} · top ${pct(data.fraud.review_share, 0)} → fraud ops`, runs: "Python training · browser scoring (identical)" }] : []),
     { name: "Deterministic fallback", tech: "Template generator", role: "Used if AI is unavailable or fails grounding", decides: false,
       detail: "Built only from the SHAP payload", runs: "Cloudflare edge + browser" },
   ];

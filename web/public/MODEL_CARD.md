@@ -1,4 +1,4 @@
-# Model Card & Responsible-AI Statement (v10)
+# Model Card & Responsible-AI Statement (v11)
 
 **System:** Customer & Portfolio Intelligence Workbench (proposal prepared for JUMO by BryteSika Strategy AI · Bright C. Sikazwe)
 **Use:** Thin-file credit, affordability and fraud screening for digital micro-loans in 8 African markets
@@ -11,14 +11,29 @@
 | Component | Technology | Role | Affects the credit decision? |
 |---|---|---|---|
 | Credit PD model | LightGBM (binary, 76 trees, 15 features, 10 monotone) | Probability of default (ability to pay) | **Yes**, deterministically |
-| Fraud / FPD model | Separate LightGBM (79 trees, 6 features) | First-payment-default risk from SIM, top-up and network signals | **No**: it routes cases to fraud operations and never changes the credit score or limit |
-| Benchmark scorecard | WoE/IV logistic regression | Interpretable challenger and sense-check | No |
+| Credit challenger | **PyTorch** MLP 15→32→16→1 (1,057 parameters) | Second opinion on every PD; grade disagreements are logged | No: monitored only |
+| Fraud / FPD model | **PyTorch** MLP 6→16→8→1 (257 parameters), separate model | First-payment-default risk from SIM, top-up and network signals | **No**: it routes cases to fraud operations and never changes the credit score or limit |
+| Validation & calibration | **scikit-learn** (TimeSeriesSplit, calibration_curve, brier_score_loss, IsotonicRegression) | Rolling-origin CV, calibration diagnostics, isotonic recalibration candidate | No |
+| Benchmark scorecard | WoE/IV + scikit-learn LogisticRegression | Interpretable benchmark and sense-check | No |
 | Explainer | Exact TreeSHAP | Per-borrower reasons (top 5 drivers) | No |
 | Affordability policy | Deterministic rules engine | Safe limit, risk tier, decline line, product caps | **Yes**, deterministically |
 | Language model | Cloudflare Workers AI: `@cf/meta/llama-3.3-70b-instruct-fp8-fast` → `llama-3.1-8b-instruct-fp8` → `mistral-small-3.1-24b-instruct` → `llama-4-scout-17b-16e-instruct` | Writes customer notices, memos and analyst answers; turns stress scenarios into model inputs | **No** |
 | Deterministic fallback | Template generator | Used whenever AI is unavailable or fails grounding | No |
 
-The browser re-implements both LightGBM models and TreeSHAP; `tests/parity.test.mjs` checks all 16 showcase borrowers against Python. Current results: ΔPD 0, ΔSHAP 6e-16, Δfraud 9e-19, and zero tier, segment or limit mismatches.
+The browser re-implements LightGBM, TreeSHAP and both PyTorch networks (exported as JSON weights: median-impute → standardise → dense/ReLU → sigmoid). `tests/parity.test.mjs` checks all 16 showcase borrowers against Python: ΔPD 0, ΔSHAP 6e-16, ΔPyTorch fraud 3e-17, ΔPyTorch challenger 6e-17, and zero tier, segment or limit mismatches.
+
+### Champion–challenger (out-of-time)
+
+| Model | Library | Gini | KS | Brier | Explanation | Monotone |
+|---|---|---|---|---|---|---|
+| LightGBM (champion) | LightGBM 4.7 | 0.503 | 0.397 | 0.0230 | Exact TreeSHAP | ✓ |
+| PyTorch MLP (challenger) | PyTorch 2.15 | 0.485 | 0.381 | 0.0231 | Approximate only | – |
+| WoE scorecard (benchmark) | scikit-learn 1.9 | 0.465 | 0.370 | 0.0231 | Points table | ✓ |
+
+- scikit-learn rolling-origin CV (5 time-ordered folds): Gini 0.457 ± 0.068.
+- The champion and challenger agree on the risk grade for 76% of loans.
+- Isotonic recalibration (Brier 0.0232 vs 0.0230 raw) gives no gain while the model is calibrated, so it is held in reserve and not applied.
+- **Decision:** LightGBM stays the decider because it allows monotone constraints and exact per-borrower explanations, which consumer-credit rules require. The PyTorch fraud model (AUC 0.821) matches a LightGBM benchmark (0.823). It is used because fraud scoring needs neither monotonicity nor customer-facing reasons.
 
 ## 2. Markets (verified registry: `pipeline/markets.py`, which generates `shared/markets.js`)
 
@@ -70,10 +85,10 @@ If a dataset (e.g. real Zindi `Train.csv`) lacks these columns, the pipeline dro
 | ECE / calibration slope | 0.40 pts / 0.98 → **Calibrated** |
 | Approval parity (AIR, lowest ÷ highest of 8 markets) | 0.989 (Ghana ÷ Zambia), passes four-fifths |
 | Equal-opportunity gap | 1.0 pt |
-| Fraud model AUC on first-payment default | 0.823 (credit model on the same target: 0.719) |
-| FPD rate / FPD in top-5% fraud queue | 4.9% / 45.2% (9.2× lift) |
-| Flagged cases the credit model rates PD < 5% | 42%, the reason fraud is a separate model |
-| Fraud-vs-credit score correlation | 0.17 |
+| Fraud model (PyTorch) AUC on first-payment default | 0.821 (LightGBM benchmark 0.823; credit model on the same target 0.719) |
+| FPD rate / FPD in top-5% fraud queue | 4.9% / 42.5% (8.7× lift) |
+| Flagged cases the credit model rates PD < 5% | 57%, the reason fraud is a separate model |
+| Fraud-vs-credit score correlation | 0.16 |
 
 ## 5. Calibration health
 
@@ -96,7 +111,7 @@ The page's Responsible-AI panel recomputes these checks from the exported facts 
 |---|---|---|
 | Fairness | Country and IDs excluded; loan size normalised per market | AIR ≥ 0.80 across 8 markets; EO gap < 10 pts; calibration within 2 pts per market; macro proxy disclosed |
 | Transparency (POPIA s.71, Kenya DPA s.35 and peers) | Exact TreeSHAP; 10 monotone features; plain-language notice naming the borrower's own market law, with the right to human review | SHAP additivity < 1e-6 |
-| Robustness | Point-in-time features; OOT validation; PSI; calibration health | Gini ≥ 0.30; dev→OOT drop < 0.10 (currently 0.14: **watch**); PSI < 0.10; Calibrated status |
+| Robustness | Point-in-time features; OOT validation; scikit-learn rolling CV; PSI; calibration health | Gini ≥ 0.30; dev→OOT drop < 0.10 (currently 0.14: **watch**); applicant-feature PSI < 0.10 (max 0.04); macro CPI PSI 0.99 reported separately as a regime shift (by design, not applicant drift); Calibrated status |
 | Consumer protection | Safe cap = capacity × tier multiplier × macro haircut ÷ pricing, capped at product maximum; decline + human referral at PD ≥ 20% | Requests trimmed (46%); decline rate |
 | Fraud vs credit | Separate fraud model; fraud excluded from credit training | Fraud AUC ≥ 0.70 |
 | Privacy | LLM receives only numbers and whitelisted labels (now 15, including the 5 telco labels); free text → HTTP 422 | `tests/explain.test.mjs` |
@@ -109,5 +124,6 @@ The page's Responsible-AI panel recomputes these checks from the exported facts 
 - **The dev→OOT Gini drop is 0.14 (watch).** Most of it is the cross-market macro regime change; review on real data.
 - **The cap is conservative.** 46% of OOT requests exceed the safe limit; tune multipliers with Portfolio Strategy.
 - **Macro inflation is both a real driver and a market proxy.** It is disclosed rather than hidden.
+- **Small filter slices are unreliable.** The in-browser portfolio view (a stratified sample of 3,200 loans) hides Gini, KS and calibration when a slice has fewer than 150 loans or fewer than 10 defaults.
 
 Thresholds are common credit-risk conventions and are illustrative, to be agreed with Risk and Compliance.

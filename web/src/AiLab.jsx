@@ -224,6 +224,11 @@ function buildFacts(data) {
       ece: +data.calibration_health.oot.ece.toFixed(4), slope: +data.calibration_health.oot.slope.toFixed(2),
       cpi_regime: data.calibration_health.regime_shift.map((r) => ({ market: r.market, cpi_train: +r.cpi_train.toFixed(1), cpi_now: r.cpi_now })),
     },
+    models: data.ml_stack && {
+      comparison: data.ml_stack.comparison.map((c) => ({ model: c.model, library: c.library, gini: +c.gini.toFixed(3), brier: +c.brier.toFixed(4) })),
+      rolling_cv_gini: `${data.ml_stack.cv.mean.toFixed(3)} ± ${data.ml_stack.cv.sd.toFixed(3)}`,
+      tier_agreement: +data.ml_stack.tier_agreement.toFixed(3), decider: "LightGBM (monotone, exact TreeSHAP)",
+    },
     fraud: data.fraud && {
       fpd_rate: +data.fraud.fpd_rate.toFixed(4), auc: +data.fraud.auc.toFixed(3), credit_model_auc_on_fpd: +data.fraud.credit_model_auc_on_fpd.toFixed(3),
       review_share: data.fraud.review_share, flagged_fpd_rate: +data.fraud.flagged_fpd_rate.toFixed(4),
@@ -241,6 +246,7 @@ const SUGGESTED = [
   "Which market carries the most risk, and is the model fair across all 8?",
   "How well calibrated is the model, and would AUC show calibration decay?",
   "How is fraud kept separate from credit risk?",
+  "How does the PyTorch challenger compare with LightGBM?",
   "Is LightGBM worth it over the scorecard?",
   "Which features are drifting?",
   "What are the strongest predictors?",

@@ -1,5 +1,7 @@
 # Alternative-Data Credit & Responsible AI Workbench
 
+> **v11:** sidebar app with six workspaces and global filters (market, tier, period, fraud flag) · scikit-learn validation + PyTorch challenger and fraud models alongside the LightGBM champion.
+>
 > **v10:** 8 African markets (ZA, KE, GH, UG, TZ, ZM, CI, BJ) · 5 telco / mobile-money signals with monotone constraints · separate first-payment-default fraud model and SIM-farm monitor · calibration health (Brier, ECE, slope, Calibrated / Recalibration Triggered) · see `MODEL_CARD.md`.
 
 **Prototype for JUMO by Bright C. Sikazwe.** Thin-file credit and affordability scoring for Kenya and Ghana: a deterministic LightGBM + exact TreeSHAP core, with a grounded Cloudflare Workers AI layer that explains decisions and never makes them.
