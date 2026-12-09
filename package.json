@@ -1,0 +1,15 @@
+{
+  "name": "jumo-credit-workbench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "cd web && npm install --no-audit --no-fund && npm run build",
+    "dev": "npm run build && wrangler pages dev web/dist",
+    "test": "node tests/parity.test.mjs && node tests/explain.test.mjs && node tests/ai.test.mjs",
+    "train": "python pipeline/train.py",
+    "deploy": "npm run build && wrangler pages deploy web/dist --project-name=jumo-credit-workbench"
+  },
+  "devDependencies": {
+    "wrangler": "^3.114.0"
+  }
+}

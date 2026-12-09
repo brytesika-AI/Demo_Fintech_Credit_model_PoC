@@ -1,0 +1,8 @@
+# Cloudflare Pages configuration (read by both `wrangler pages deploy` and Git-connected builds)
+name = "jumo-credit-workbench"
+pages_build_output_dir = "web/dist"
+compatibility_date = "2024-09-23"
+
+# Workers AI binding used by functions/api/explain.js (env.AI)
+[ai]
+binding = "AI"
